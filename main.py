@@ -1,108 +1,107 @@
 import os
 import re
-import threading
 import time
-from urllib.parse import urlparse
-
-from flask import Flask
+import threading
 import telebot
+import requests
+from bs4 import BeautifulSoup
+from flask import Flask
 
+# 1. Setup a dummy web server to keep Render happy
+app = Flask('')
 
-# Minimal HTTP health check for hosting platforms.
-app = Flask(__name__)
-
-
-@app.get("/")
+@app.route('/')
 def home():
-    return "Stream Engine Online", 200
-
+    return "Stream Engine Online"
 
 def run_web_server():
-    port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False)
 
-
-API_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-if not API_TOKEN:
-    raise RuntimeError("Set the TELEGRAM_BOT_TOKEN environment variable before starting the bot.")
-
+# 2. Setup your In-App Telegram Video Streamer
+API_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
 bot = telebot.TeleBot(API_TOKEN)
-URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
-TRAILING_PUNCTUATION = ".,!?;:)]}>'\""
 
+def extract_diskwala_id(text):
+    """Extracts the unique video file ID from the sharing URL link."""
+    match = re.search(r'diskwala\.com/(?:app/|video/)?([a-zA-Z0-9]+)', text, re.IGNORECASE)
+    return match.group(1) if match else None
 
-def extract_direct_mp4_url(text):
-    """Accept only direct MP4 URLs; don't scrape protected player pages."""
-    if not text:
-        return None
-
-    for match in URL_PATTERN.findall(text):
-        url = match.rstrip(TRAILING_PUNCTUATION)
-        parsed = urlparse(url)
-        if (
-            parsed.scheme in ("http", "https")
-            and parsed.hostname
-            and parsed.path.lower().endswith(".mp4")
-        ):
-            return url
-    return None
-
-
-@bot.message_handler(commands=["start", "help"])
+@bot.message_handler(commands=['start', 'help'])
 def send_welcome(message):
-    bot.reply_to(
-        message,
-        "🎬 Send a direct, publicly accessible MP4 URL that you have permission to share. "
-        "I can pass it to Telegram for in-chat playback, but I can’t extract streams "
-        "from player pages or bypass a site's restrictions.",
+    welcome_text = (
+        "🎬 **Diskwala In-App Instant Player Active!**\n\n"
+        "Send me any standard link (e.g., `https://diskwala.com...`). "
+        "I will fetch the hidden stream source and play it right here inside Telegram!"
     )
+    bot.reply_to(message, welcome_text, parse_mode='Markdown')
 
-
-@bot.message_handler(func=lambda message: True, content_types=["text"])
+@bot.message_handler(func=lambda message: True)
 def handle_message(message):
-    video_url = extract_direct_mp4_url(message.text)
-    if not video_url:
-        bot.reply_to(
-            message,
-            "Please send a direct MP4 file URL (ending in .mp4), not a webpage/player link.",
-        )
+    file_id = extract_diskwala_id(message.text)
+    
+    if not file_id:
+        bot.reply_to(message, "❌ Please send a valid Diskwala webpage link.")
         return
 
-    status_msg = bot.reply_to(message, "⏳ Sending the video to Telegram...")
+    status_msg = bot.reply_to(message, "⏳ **Extracting direct video source for in-app play...**", parse_mode='Markdown')
+    
     try:
-        bot.send_video(
-            chat_id=message.chat.id,
-            video=video_url,
-            caption="▶️ Video sent for in-chat playback.",
-            supports_streaming=True,
-        )
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        }
+        
+        # Request the video page to look for the video source hidden inside the script tags
+        target_url = f"https://diskwala.com{file_id}"
+        response = requests.get(target_url, headers=headers, timeout=12)
+        soup = BeautifulSoup(response.text, 'html.parser')
+        
+        video_url = None
+        scripts = soup.find_all('script')
+        for script in scripts:
+            if script.string and any(k in script.string for k in ["file", "source", "video", "stream"]):
+                matches = re.findall(r'(https?://[^\s"\']+\.(?:mp4|mkv|m3u8)[^\s"\']*)', script.string)
+                if matches:
+                    video_url = matches[0]
+                    break
+
+        if not video_url:
+            source_tag = soup.find('source') or soup.find('video')
+            if source_tag and source_tag.get('src'):
+                video_url = source_tag.get('src')
+
+        if video_url:
+            bot.delete_message(message.chat.id, status_msg.message_id)
+            
+            # Send the video asset directly to Telegram's player using its stream URL
+            bot.send_video(
+                chat_id=message.chat.id, 
+                video=video_url, 
+                caption="🎬 **Your video is ready to watch!**",
+                supports_streaming=True
+            )
+        else:
+            # Fallback to direct download viewer alternative link if scraping fails
+            direct_viewer = f"https://diskwala.net{file_id}"
+            bot.delete_message(message.chat.id, status_msg.message_id)
+            bot.reply_to(
+                message,
+                "⚠️ **Direct player endpoint is obfuscated.**\n\n"
+                f"🔗 **Alternative Direct link:**\n{direct_viewer}"
+            )
+
+    except Exception as e:
         bot.delete_message(message.chat.id, status_msg.message_id)
-    except Exception:
-        bot.edit_message_text(
-            chat_id=message.chat.id,
-            message_id=status_msg.message_id,
-            text=(
-                "❌ Telegram couldn’t retrieve that MP4. Check that the direct URL is "
-                "publicly accessible and that you have permission to share it."
-            ),
-        )
+        bot.reply_to(message, "❌ **Connection timed out.** Failed to contact the file server.")
 
-
-if __name__ == "__main__":
-    print("Launching health-check web server...")
+if __name__ == '__main__':
+    # Start the web app server first so Render catches the tracking port immediately
     threading.Thread(target=run_web_server, daemon=True).start()
-
-    # Remove any webhook so this process can use long polling. Pending updates are
-    # discarded by this call, as requested in the deployment instructions.
-    try:
-        bot.delete_webhook(drop_pending_updates=True)
-    except Exception as exc:
-        print(f"Webhook reset note: {exc}")
-
+    
+    # Run polling inside an infinite recovery block to bypass temporary connection resets
     while True:
         try:
-            print("Starting Telegram long polling...")
-            bot.infinity_polling(timeout=20, long_polling_timeout=20)
-        except Exception as exc:
-            print(f"Polling stopped; retrying in 5 seconds: {exc}")
+            bot.delete_webhook(drop_pending_updates=True)
+            bot.infinity_polling(skip_pending_updates=True)
+        except Exception:
             time.sleep(5)
