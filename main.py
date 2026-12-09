@@ -1,7 +1,9 @@
 import os
 import re
+import threading
 from urllib.parse import urlparse
 
+from flask import Flask
 import telebot
 
 
@@ -10,6 +12,17 @@ if not API_TOKEN:
     raise RuntimeError("Set the TELEGRAM_BOT_TOKEN environment variable before starting the bot.")
 
 bot = telebot.TeleBot(API_TOKEN)
+app = Flask(__name__)
+
+
+@app.get("/")
+def health_check():
+    return "Diskwala bot is running", 200
+
+
+def run_web_server():
+    port = int(os.getenv("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port, use_reloader=False)
 
 
 URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
@@ -74,5 +87,13 @@ def handle_message(message):
 
 
 if __name__ == "__main__":
-    print("Bot is starting...")
+    # Clear any webhook so long polling can take over. This also discards queued updates.
+    try:
+        print("Removing webhook and clearing pending updates...")
+        bot.delete_webhook(drop_pending_updates=True)
+    except Exception as exc:
+        print(f"Webhook reset note: {exc}")
+
+    threading.Thread(target=run_web_server, daemon=True).start()
+    print("Web server and Telegram bot launched successfully...")
     bot.infinity_polling()
