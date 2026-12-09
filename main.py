@@ -31,7 +31,7 @@ def extract_diskwala_id(text):
 def send_welcome(message):
     welcome_text = (
         "🎬 **Diskwala In-App Instant Player Active!**\n\n"
-        "Send me any standard link (e.g., `https://diskwala.com...`). "
+        "Send me any standard link (e.g., `https://www.diskwala.com/app/...`). "
         "I will fetch the hidden stream source and play it right here inside Telegram!"
     )
     bot.reply_to(message, welcome_text, parse_mode='Markdown')
@@ -52,7 +52,7 @@ def handle_message(message):
         }
         
         # Request the video page to look for the video source hidden inside the script tags
-        target_url = f"https://diskwala.com{file_id}"
+        target_url = f"https://diskwala.com/app/{file_id}"
         response = requests.get(target_url, headers=headers, timeout=12)
         soup = BeautifulSoup(response.text, 'html.parser')
         
@@ -86,7 +86,7 @@ def handle_message(message):
             bot.delete_message(message.chat.id, status_msg.message_id)
             bot.reply_to(
                 message,
-                "⚠️ **Direct player endpoint is obfuscated.**\n\n"
+                "⚠️ **Direct player endpoint is obfuscated by host.**\n\n"
                 f"🔗 **Alternative Direct link:**\n{direct_viewer}"
             )
 
@@ -105,3 +105,4 @@ if __name__ == '__main__':
             bot.infinity_polling(skip_pending_updates=True)
         except Exception:
             time.sleep(5)
+            
