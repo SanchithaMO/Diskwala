@@ -102,7 +102,8 @@ if __name__ == '__main__':
     while True:
         try:
             bot.delete_webhook(drop_pending_updates=True)
-            bot.infinity_polling(skip_pending_updates=True)
+            # FIXED: Removed the unsupported skip_pending_updates parameter
+            bot.infinity_polling()
         except Exception:
             time.sleep(5)
             
