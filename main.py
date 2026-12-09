@@ -1,10 +1,25 @@
 import os
 import re
 import threading
+import time
 from urllib.parse import urlparse
 
 from flask import Flask
 import telebot
+
+
+# Minimal HTTP health check for hosting platforms.
+app = Flask(__name__)
+
+
+@app.get("/")
+def home():
+    return "Stream Engine Online", 200
+
+
+def run_web_server():
+    port = int(os.environ.get("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
 
 API_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -12,25 +27,12 @@ if not API_TOKEN:
     raise RuntimeError("Set the TELEGRAM_BOT_TOKEN environment variable before starting the bot.")
 
 bot = telebot.TeleBot(API_TOKEN)
-app = Flask(__name__)
-
-
-@app.get("/")
-def health_check():
-    return "Diskwala bot is running", 200
-
-
-def run_web_server():
-    port = int(os.getenv("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port, use_reloader=False)
-
-
 URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 TRAILING_PUNCTUATION = ".,!?;:)]}>'\""
 
 
 def extract_direct_mp4_url(text):
-    """Return a user-provided direct MP4 URL; do not scrape or bypass web players."""
+    """Accept only direct MP4 URLs; don't scrape protected player pages."""
     if not text:
         return None
 
@@ -50,9 +52,9 @@ def extract_direct_mp4_url(text):
 def send_welcome(message):
     bot.reply_to(
         message,
-        "Send a direct, publicly accessible MP4 URL that you have permission to share. "
-        "I can pass that URL to Telegram for playback, but I can’t extract streams "
-        "from protected pages or bypass a site's embedding restrictions.",
+        "🎬 Send a direct, publicly accessible MP4 URL that you have permission to share. "
+        "I can pass it to Telegram for in-chat playback, but I can’t extract streams "
+        "from player pages or bypass a site's restrictions.",
     )
 
 
@@ -71,7 +73,7 @@ def handle_message(message):
         bot.send_video(
             chat_id=message.chat.id,
             video=video_url,
-            caption="Video sent for in-chat playback.",
+            caption="▶️ Video sent for in-chat playback.",
             supports_streaming=True,
         )
         bot.delete_message(message.chat.id, status_msg.message_id)
@@ -81,19 +83,26 @@ def handle_message(message):
             message_id=status_msg.message_id,
             text=(
                 "❌ Telegram couldn’t retrieve that MP4. Check that the direct URL is "
-                "publicly accessible, uses HTTPS, and that you have permission to share it."
+                "publicly accessible and that you have permission to share it."
             ),
         )
 
 
 if __name__ == "__main__":
-    # Clear any webhook so long polling can take over. This also discards queued updates.
+    print("Launching health-check web server...")
+    threading.Thread(target=run_web_server, daemon=True).start()
+
+    # Remove any webhook so this process can use long polling. Pending updates are
+    # discarded by this call, as requested in the deployment instructions.
     try:
-        print("Removing webhook and clearing pending updates...")
         bot.delete_webhook(drop_pending_updates=True)
     except Exception as exc:
         print(f"Webhook reset note: {exc}")
 
-    threading.Thread(target=run_web_server, daemon=True).start()
-    print("Web server and Telegram bot launched successfully...")
-    bot.infinity_polling()
+    while True:
+        try:
+            print("Starting Telegram long polling...")
+            bot.infinity_polling(timeout=20, long_polling_timeout=20)
+        except Exception as exc:
+            print(f"Polling stopped; retrying in 5 seconds: {exc}")
+            time.sleep(5)
