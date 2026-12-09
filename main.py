@@ -1,5 +1,6 @@
 import os
 import re
+from urllib.parse import urlparse
 
 import telebot
 
@@ -11,64 +12,64 @@ if not API_TOKEN:
 bot = telebot.TeleBot(API_TOKEN)
 
 
-def extract_diskwala_url(text):
-    """Find and extract the first Diskwala URL from a message."""
+URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+TRAILING_PUNCTUATION = ".,!?;:)]}>'\""
+
+
+def extract_direct_mp4_url(text):
+    """Return a user-provided direct MP4 URL; do not scrape or bypass web players."""
     if not text:
         return None
-    pattern = r"(https?://[^\s]*diskwala[^\s]*)"
-    urls = re.findall(pattern, text, re.IGNORECASE)
-    return urls[0] if urls else None
+
+    for match in URL_PATTERN.findall(text):
+        url = match.rstrip(TRAILING_PUNCTUATION)
+        parsed = urlparse(url)
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.hostname
+            and parsed.path.lower().endswith(".mp4")
+        ):
+            return url
+    return None
 
 
 @bot.message_handler(commands=["start", "help"])
 def send_welcome(message):
-    welcome_text = (
-        "🤖 **Diskwala Link Bot**\n\n"
-        "Send me a Diskwala link and I’ll return the corresponding viewer link."
-    )
-    bot.reply_to(message, welcome_text, parse_mode="Markdown")
-
-
-@bot.message_handler(func=lambda message: True)
-def handle_message(message):
-    url = extract_diskwala_url(message.text)
-
-    if not url:
-        bot.reply_to(message, "❌ Please send a valid Diskwala link.")
-        return
-
-    status_msg = bot.reply_to(
+    bot.reply_to(
         message,
-        "⏳ Processing link...",
-        parse_mode="Markdown",
+        "Send a direct, publicly accessible MP4 URL that you have permission to share. "
+        "I can pass that URL to Telegram for playback, but I can’t extract streams "
+        "from protected pages or bypass a site's embedding restrictions.",
     )
 
-    try:
-        clean_url = url.strip()
-        if "diskwala.com" in clean_url.lower():
-            direct_viewer = re.sub(
-                r"diskwala\.com", "diskwala.net", clean_url, flags=re.IGNORECASE
-            )
-        else:
-            direct_viewer = clean_url
 
-        response_text = (
-            "✨ **Link ready** ✨\n\n"
-            f"🔗 **Original link:** {clean_url}\n\n"
-            f"🚀 **Viewer link:**\n{direct_viewer}"
-        )
-        bot.delete_message(message.chat.id, status_msg.message_id)
+@bot.message_handler(func=lambda message: True, content_types=["text"])
+def handle_message(message):
+    video_url = extract_direct_mp4_url(message.text)
+    if not video_url:
         bot.reply_to(
             message,
-            response_text,
-            parse_mode="Markdown",
-            disable_web_page_preview=False,
+            "Please send a direct MP4 file URL (ending in .mp4), not a webpage/player link.",
         )
+        return
+
+    status_msg = bot.reply_to(message, "⏳ Sending the video to Telegram...")
+    try:
+        bot.send_video(
+            chat_id=message.chat.id,
+            video=video_url,
+            caption="Video sent for in-chat playback.",
+            supports_streaming=True,
+        )
+        bot.delete_message(message.chat.id, status_msg.message_id)
     except Exception:
         bot.edit_message_text(
             chat_id=message.chat.id,
             message_id=status_msg.message_id,
-            text=f"⚠️ Could not process the link. Original link: {url}",
+            text=(
+                "❌ Telegram couldn’t retrieve that MP4. Check that the direct URL is "
+                "publicly accessible, uses HTTPS, and that you have permission to share it."
+            ),
         )
 
 
